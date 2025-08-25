@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Trace Overlay</title>
+  <style>
+    :root {
+      --ui-bg: rgba(20,20,20,0.65);
+      --ui-blur: saturate(1.1) blur(8px);
+      --ui-pad: 10px;
+      --accent: #00a2ff;
+    }
+    html, body { height: 100%; margin: 0; background: #000; color: #fff; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    #app { position: fixed; inset: 0; overflow: hidden; }
+    #cam { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+    #overlay { position: absolute; inset: 0; margin: auto; max-width: 100%; max-height: 100%; touch-action: none; will-change: transform; pointer-events: auto; }
+    #overlay.hidden { display:none; }
+    #grid { position: absolute; inset: 0; pointer-events: none; }
+    #chrome { position: absolute; left: 0; right: 0; bottom: env(safe-area-inset-bottom); padding: calc(var(--ui-pad) + 4px) calc(var(--ui-pad) + env(safe-area-inset-left)) calc(var(--ui-pad) + env(safe-area-inset-bottom)); display: grid; gap: 10px; grid-template-columns: 1fr; backdrop-filter: var(--ui-blur); background: var(--ui-bg); }
+    #row1, #row2 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+    #row3 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: center; }
+    .btn, label.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06); color: #fff; text-decoration: none; font-weight: 600; }
+    .btn:active { transform: translateY(1px); }
+    .btn.primary { background: var(--accent); border-color: #0077cc; }
+    input[type="range"] { width: 100%; }
+    select, input[type="checkbox"] { accent-color: var(--accent); }
+    #topbar { position: absolute; left: 0; right: 0; top: env(safe-area-inset-top); display: flex; gap: 8px; padding: 10px calc(var(--ui-pad) + env(safe-area-inset-left)) 0; align-items: center; justify-content: space-between; }
+    #status { font-size: 12px; opacity: 0.8; }
+    #file { display:none; }
+    .pill { padding: 6px 10px; border-radius: 999px; background: rgba(0,0,0,0.45); border: 1px solid rgba(255,255,255,0.2); }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <video id="cam" autoplay muted playsinline></video>
+    <img id="overlay" class="hidden" alt="overlay" />
+    <svg id="grid"></svg>
+
+    <div id="topbar">
+      <div class="pill" id="status">Ready</div>
+      <button class="btn" id="a2hs" title="Add to Home Screen (open Share ▸ Add to Home Screen)">Add to Home Screen</button>
+    </div>
+
+    <div id="chrome">
+      <div id="row1">
+        <button class="btn primary" id="start">Start Camera</button>
+        <label class="btn" for="file">Import Image</label>
+        <input id="file" type="file" accept="image/*" />
+      </div>
+
+      <div id="row2">
+        <div class="btn" style="gap:12px;">
+          <span>Opacity</span>
+          <input id="opacity" type="range" min="0" max="1" step="0.01" value="0.45" />
+        </div>
+        <div class="btn" style="gap:12px;">
+          <span>Blend</span>
+          <select id="blend">
+            <option value="normal">Normal</option>
+            <option value="multiply">Multiply</option>
+            <option value="screen">Screen</option>
+          </select>
+        </div>
+        <div class="btn" style="gap:12px;">
+          <label><input id="gridToggle" type="checkbox"> Grid</label>
+          <label><input id="lock" type="checkbox"> Lock</label>
+        </div>
+      </div>
+
+      <div id="row3">
+        <button class="btn" id="reset">Reset Transform</button>
+        <button class="btn" id="clear">Clear Image</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+(function(){
+  const $ = (sel)=>document.querySelector(sel);
+  const cam = $('#cam');
+  const overlay = $('#overlay');
+  const grid = $('#grid');
+  const status = $('#status');
+  const startBtn = $('#start');
+  const fileInput = $('#file');
+  const opacity = $('#opacity');
+  const blend = $('#blend');
+  const gridToggle = $('#gridToggle');
+  const lockToggle = $('#lock');
+  const resetBtn = $('#reset');
+  const clearBtn = $('#clear');
+
+  let stream;
+  let wakeLock;
+
+  async function startCamera(){
+    status.textContent = 'Requesting camera…';
+    try{
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+      cam.srcObject = stream;
+      status.textContent = 'Camera on';
+      startBtn.disabled = true;
+      try{ if('wakeLock' in navigator){ wakeLock = await navigator.wakeLock.request('screen'); } }catch(e){}
+    }catch(err){
+      console.error(err);
+      status.textContent = 'Camera error: ' + err.message;
+      alert('Could not access the camera. Open Settings > Safari > Camera and allow access.');
+    }
+  }
+
+  startBtn.addEventListener('click', startCamera);
+
+  // File import
+  fileInput.addEventListener('change', (e)=>{
+    const f = e.target.files?.[0];
+    if(!f) return;
+    const url = URL.createObjectURL(f);
+    overlay.src = url;
+    overlay.classList.remove('hidden');
+    base.scale = 1; base.rot = 0; base.tx = 0; base.ty = 0;
+    applyTransform();
+  });
+
+  // UI wiring
+  opacity.addEventListener('input', ()=> overlay.style.opacity = opacity.value);
+  blend.addEventListener('change', ()=> overlay.style.mixBlendMode = blend.value);
+  clearBtn.addEventListener('click', ()=>{ overlay.src = ''; overlay.classList.add('hidden'); });
+  resetBtn.addEventListener('click', ()=>{ base = { tx:0, ty:0, scale:1, rot:0 }; applyTransform(); });
+
+  // Grid drawing
+  function drawGrid(on){
+    grid.innerHTML = '';
+    if(!on) return;
+    const w = grid.clientWidth || window.innerWidth;
+    const h = grid.clientHeight || window.innerHeight;
+    grid.setAttribute('viewBox',`0 0 ${w} ${h}`);
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const g = document.createElementNS(svgNS,'g');
+    g.setAttribute('stroke','rgba(255,255,255,0.25)');
+    g.setAttribute('stroke-width','1');
+    // 3x3
+    for(let i=1;i<3;i++){
+      const x = (w/3)*i; const v = document.createElementNS(svgNS,'line');
+      v.setAttribute('x1',x); v.setAttribute('y1',0); v.setAttribute('x2',x); v.setAttribute('y2',h); g.appendChild(v);
+      const y = (h/3)*i; const hLine = document.createElementNS(svgNS,'line');
+      hLine.setAttribute('x1',0); hLine.setAttribute('y1',y); hLine.setAttribute('x2',w); hLine.setAttribute('y2',y); g.appendChild(hLine);
+    }
+    grid.appendChild(g);
+  }
+  drawGrid(false);
+  gridToggle.addEventListener('change', ()=> drawGrid(gridToggle.checked));
+  window.addEventListener('resize', ()=> drawGrid(gridToggle.checked));
+
+  // Gesture handling (Pointer Events)
+  let base = { tx:0, ty:0, scale:1, rot:0 };
+  let gesture = null; // { ids:[], start:{cx,cy,d,angle}, base:{...} }
+  const pts = new Map();
+
+  function applyTransform(){
+    overlay.style.transform = `translate(${base.tx}px, ${base.ty}px) rotate(${base.rot}rad) scale(${base.scale})`;
+    overlay.style.transformOrigin = 'center center';
+  }
+
+  function centroid(){
+    const arr = [...pts.values()];
+    const cx = arr.reduce((s,p)=>s+p.x,0)/arr.length;
+    const cy = arr.reduce((s,p)=>s+p.y,0)/arr.length;
+    return {cx, cy};
+  }
+  function distAngle(){
+    const [p1,p2] = [...pts.values()];
+    const dx = p2.x - p1.x, dy = p2.y - p1.y;
+    const d = Math.hypot(dx,dy);
+    const angle = Math.atan2(dy,dx);
+    return {d, angle};
+  }
+
+  function onPointerDown(e){
+    if(lockToggle.checked) return;
+    overlay.setPointerCapture(e.pointerId);
+    pts.set(e.pointerId, {x:e.clientX, y:e.clientY});
+    if(pts.size===1){
+      const {cx,cy} = centroid();
+      gesture = { ids:[...pts.keys()], start:{cx,cy}, base: {...base} };
+    } else if(pts.size===2){
+      const {cx,cy} = centroid();
+      const {d, angle} = distAngle();
+      gesture = { ids:[...pts.keys()], start:{cx,cy,d,angle}, base: {...base} };
+    }
+  }
+  function onPointerMove(e){
+    if(!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, {x:e.clientX, y:e.clientY});
+    if(!gesture) return;
+    if(pts.size===1){
+      const {cx,cy} = centroid();
+      const dx = cx - gesture.start.cx;
+      const dy = cy - gesture.start.cy;
+      base.tx = gesture.base.tx + dx;
+      base.ty = gesture.base.ty + dy;
+      applyTransform();
+    } else if(pts.size===2){
+      const {cx,cy} = centroid();
+      const {d, angle} = distAngle();
+      const scale = (gesture.start.d? d/gesture.start.d : 1) * gesture.base.scale;
+      const rot = (angle - gesture.start.angle) + gesture.base.rot;
+      const dx = cx - gesture.start.cx;
+      const dy = cy - gesture.start.cy;
+      base = { tx: gesture.base.tx + dx, ty: gesture.base.ty + dy, scale, rot };
+      applyTransform();
+    }
+  }
+  function onPointerUp(e){
+    pts.delete(e.pointerId);
+    if(pts.size===0){ gesture = null; }
+  }
+
+  overlay.addEventListener('pointerdown', onPointerDown);
+  overlay.addEventListener('pointermove', onPointerMove);
+  overlay.addEventListener('pointerup', onPointerUp);
+  overlay.addEventListener('pointercancel', onPointerUp);
+  overlay.addEventListener('pointerleave', onPointerUp);
+
+  // Status helpers
+  overlay.addEventListener('load', ()=>{ status.textContent = 'Image ready — pinch/rotate/drag to position'; });
+  opacity.dispatchEvent(new Event('input'));
+  blend.dispatchEvent(new Event('change'));
+
+  // A2HS hint: this button is a reminder
+  $('#a2hs').addEventListener('click', ()=>{
+    alert('To install: Tap the share button (square with arrow) in Safari, then "Add to Home Screen".');
+  });
+
+  status.addEventListener('click', ()=>{
+    alert('Tip: Increase screen brightness and enable Do Not Disturb. On iOS, Settings → Display & Brightness.');
+  });
+})();
+</script>
+</body>
+</html>
